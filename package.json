@@ -1,0 +1,33 @@
+{
+  "name": "ipfly",
+  "version": "1.0.0",
+  "description": "IPFly IP geolocation client for Node.js and browsers with batch lookups, caching and retries.",
+  "license": "MIT",
+  "homepage": "https://ipfly.world/sdk/javascript",
+  "keywords": [
+    "ipfly",
+    "ip-geolocation",
+    "geoip",
+    "ipv4",
+    "ipv6",
+    "asn",
+    "ip-lookup"
+  ],
+  "type": "commonjs",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/sdk.test.cjs"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

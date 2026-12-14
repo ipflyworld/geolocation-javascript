@@ -1,89 +1,81 @@
-# IPFly JavaScript SDK
+# IPFly JavaScript and Node.js SDK · IP geolocation API
 
-A dependency-free, high-performance JavaScript client for the [IPFly](https://ipfly.world) IP geolocation API. Drop it in with a `<script>` tag or `require`/`import` it — it handles caching, retries, rate limiting, request de-duplication, and batching for you.
+Turn a public IP into a country, city or time zone on the server with [IPFly](https://ipfly.world/). Run the lookup in a Node.js route or worker. Pass the two-letter code to a country picker and let the visitor change it. Reuse a client across requests so simultaneous lookups for the same IP can share one network call.
 
-- **Zero dependencies** — one file, works everywhere `fetch` exists
-- **UMD build** — usable as a browser global (`window.IPFly`), CommonJS (`require`), or AMD
-- **Smart caching** — TTL + LRU eviction, backed by memory, `localStorage`, or `sessionStorage`
-- **Resilient** — automatic retry with exponential backoff + jitter on network/5xx failures
-- **Efficient** — in-flight request de-duplication and a client-side rate limiter
-- **Batch-friendly** — look up many IPs at once with bounded concurrency
-- **Observable** — lifecycle hooks for requests, responses, errors, and cache hits
+**Node.js 18+ · CommonJS · TypeScript declarations**
 
----
+[SDK guide](https://ipfly.world/sdk/javascript) · [npm](https://www.npmjs.com/package/ipfly) · [Type definitions](index.d.ts) · [API reference](https://ipfly.world/documentation) · [All five SDKs](https://github.com/ipflyworld/geolocation-api#choose-your-integration)
 
-## ⚠️ Before you deploy: a note on your API token
+[Quick example](#suggest-a-signup-country) · [Batch and bulk](#batch-and-bulk-lookups) · [API methods](#api) · [Errors](#error-handling)
 
-IPFly's own documentation is explicit about this, and it's worth repeating here: **any token embedded in client-side JavaScript is visible to anyone who opens dev tools or views page source.** This SDK is built to run in the browser (that's what makes it useful for "drop it on your site" use cases), but for a production public website you have two safe options:
+## Install
 
-1. **Proxy it (recommended).** Run a thin backend endpoint that holds the real token, and point this SDK's `baseURL` at *your own* endpoint instead of `https://ipfly.world/api`. Your backend forwards the request to IPFly and returns the result. The token never reaches the browser.
-2. **Restrict the token's origin.** In your IPFly dashboard, lock the token to your site's specific domain(s). A copied/stolen token then simply won't work from anywhere else. This reduces risk but doesn't eliminate it — treat it as a mitigation, not a substitute for proxying.
-
-If you're prototyping, calling IPFly directly from the browser with a domain-restricted token is a reasonable tradeoff. If you're shipping to production with meaningful traffic, proxy it.
-
----
-
-## Installation
-
-### Option A — Script tag from our public CDN with versioning (no build step)
-
-```html
-<script src="https://ipfly.world/libs/javascript-sdk/1.0.0.js"></script>
-<script>
-  const ipfly = IPFly.createClient({ token: 'YOUR_TOKEN' });
-</script>
+```bash
+npm install ipfly
 ```
 
-### Option B — CommonJS / bundlers (Webpack, Rollup, esbuild, Node)
+Save as `lookup.cjs` in the project where you installed the package. For ESM, use `import IPFly from 'ipfly'` and `IPFly.createClient({ token: process.env.IPFLY_TOKEN })`.
 
-```js
-const IPFly = require('./ipfly-sdk.js');
-const ipfly = IPFly.createClient({ token: 'YOUR_TOKEN' });
+[Create a key](https://ipfly.world/billing/) and set `IPFLY_TOKEN` in the server environment. Never put the key in a browser bundle, mobile app or committed file. The API uses a query parameter for authentication. Keep request URLs, callback arguments and raw exceptions out of logs.
+
+## Suggest a signup country
+
+```javascript
+const { createClient } = require('ipfly');
+
+const client = createClient({ token: process.env.IPFLY_TOKEN });
+const ip = process.argv[2] || '8.8.8.8';
+
+client.lookup(ip)
+  .then(result => console.log(result.country_code2 || 'Unknown'))
+  .catch(error => {
+    console.error('IPFly lookup failed', error.status ?? error.code);
+    process.exitCode = 1;
+  });
 ```
 
-### Option C — ES modules
+Replace `8.8.8.8` with a public IPv4 address or try `2001:4860:4860::8888` for IPv6. Without an IP, the API looks up the caller's outbound address. For visitor geolocation, pass the IP your application obtains through its trusted proxy configuration.
 
-Most bundlers will happily import the UMD file directly:
+> [!TIP]
+> **SaaS integration**
+>
+> An Express handler can read `req.ip` after you configure trusted proxies. Return only `{ country: data.country_code2 ?? null }`. If you need the browser's language, ask the browser directly. Country alone cannot determine language.
 
-```js
-import IPFly from './ipfly-sdk.js';
-const ipfly = IPFly.createClient({ token: 'YOUR_TOKEN' });
+## Batch and bulk lookups
+
+| Task | Approach |
+| --- | --- |
+| Reuse the SDK cache and handle results in input order | `client.batchLookup(ips, { concurrency: 4 })` runs individual lookups with bounded concurrency. |
+| Enrich up to 100 distinct IPs per HTTP request | [Bulk example](examples/bulk.cjs) sends JSON to `POST /api?bulk=true` and handles errors per row. |
+| Add network risk signals | `client.lookup(ip, { include: 'security' })` requests optional data on eligible plans. Check for a missing `security` object before reading VPN or proxy flags. |
+
+### Run from a clone
+
+`node --test test/sdk.test.cjs` runs the local SDK tests. The examples use `require('..')` to load this checkout. The package also ships [TypeScript definitions](index.d.ts).
+
+```bash
+node examples/lookup.cjs
+node examples/bulk.cjs
 ```
 
-No npm package is published — host `ipfly-sdk.js` yourself (e.g. alongside your other static assets, or on your own CDN) and reference it by URL.
+[Single IP example](examples/lookup.cjs) · [Bulk POST example](examples/bulk.cjs) · [Configuration](#configuration-reference) · [Error handling](#error-handling)
 
----
+Both examples use your IPFly quota. A batch of 20 successful addresses uses 20 lookups even if a filter returns only five rows. Check `successful` and `matched` separately. Pause on HTTP 429 and review your usage before resuming.
 
-## Quick start
+### Customize the REST response
 
-```js
-const ipfly = IPFly.createClient({
-  token: 'YOUR_TOKEN',
-  include: 'security' // optional: request the security/ASN field set on every call
-});
+The [bulk example](examples/bulk.cjs) uses `fields=ip,country_code2`, `format=array` and `meta=true`. Edit its **HTTP query** to try the following options. The SDK's client methods have their own documented option sets.
 
-// Look up a specific IP
-ipfly.lookup('8.8.8.8').then((data) => {
-  console.log(data.city, data.country_name, data.security.is_vpn);
-});
+| Goal | REST query parameters |
+| --- | --- |
+| Get a local time zone and currency | `fields=time_zone.name,currency.code` |
+| Omit a hostname and keep empty coordinate keys | `exclude=hostname&mask=latitude,longitude` |
+| Export a flat report | `fields=ip,city,currency.code&flat=true&compact=true` |
+| Keep US rows in a batch | `fields=ip,country_code2&match=country_code2:US` |
 
-// Look up the caller's own IP (omit the ip argument)
-ipfly.lookupSelf().then((data) => {
-  console.log('You appear to be in', data.city);
-});
+With `flat=true`, read `currency.code` as one literal key. Without it, read `code` inside `currency`. Field selection depends on the plan. Treat IP location as approximate and let users override inferred defaults.
 
-// async/await works the same way
-async function whoIsThis(ip) {
-  try {
-    const data = await ipfly.lookup(ip);
-    return data;
-  } catch (err) {
-    console.error(err.code, err.message);
-  }
-}
-```
-
----
+[Bulk API](https://ipfly.world/documentation#bulk) · [IP to location fields](https://ipfly.world/documentation#response-filtering) · [ASN and company data](https://ipfly.world/documentation#field-groups) · [Status codes](https://ipfly.world/documentation#errors)
 
 ## Configuration reference
 
@@ -105,8 +97,8 @@ All options are passed to `IPFly.createClient({ ... })`.
 | `cache.maxSize` | `number` | `500` | Max cached entries before least-recently-used entries are evicted. |
 | `cache.storage` | `'memory' \| 'localStorage' \| 'sessionStorage'` | `'memory'` | Where cached responses are stored. Web Storage persists across page loads. |
 | `fetch` | `function` | global `fetch` | Supply your own `fetch` implementation (e.g. `node-fetch`) for non-browser environments. |
-| `debug` | `boolean` | `false` | Log internal lifecycle events to the console (tokens are redacted in logs). |
-| `onRequest` | `(ip, url) => void` | `null` | Hook fired right before a network request is sent. |
+| `debug` | `boolean` | `false` | Log internal lifecycle events to the console in development only. |
+| `onRequest` | `(ip, url) => void` | `null` | Called before each network request. The URL includes the token. Do not log it. |
 | `onResponse` | `(ip, data, fromCache) => void` | `null` | Hook fired after a successful lookup. |
 | `onError` | `(ip, error) => void` | `null` | Hook fired when a lookup ultimately fails (after retries). |
 | `onCacheHit` | `(ip, data) => void` | `null` | Hook fired when a cached response is served instead of a network call. |
@@ -131,7 +123,7 @@ client.lookup('1.1.1.1', {
 Returns a `Promise` that resolves with the parsed JSON response (see [Response shape](#response-shape)) or rejects with an `IPFlyError`.
 
 ### `client.lookupSelf(options?)`
-Shorthand for `client.lookup(null, options)` — geolocates the visitor's own IP.
+Shorthand for `client.lookup(null, options)` — geolocates the caller's outbound IP.
 
 ### `client.batchLookup(ips, options?)`
 Looks up an array of IPs with bounded concurrency (`options.concurrency` overrides the client default). This call **never rejects** — each entry in the resolved array is either a success or a failure record, so one bad IP doesn't stop the batch:
@@ -161,7 +153,7 @@ Standalone helper — validates an IPv4 or IPv6 string without making a request.
 
 ## Response shape
 
-Successful lookups resolve with the same JSON structure IPFly's API returns, unchanged — see the [IPFly API docs](https://ipfly.world) for the full field reference. Shape depends on your plan and the `include` parameter you request (e.g. `security` and ASN/company fields require Pro or higher).
+Successful lookups resolve with the same JSON structure IPFly's API returns, unchanged — see the [IPFly API docs](https://ipfly.world/documentation) for the full field reference. Your plan determines ASN and company data access. Request optional security signals with `include=security`.
 
 ```json
 {
@@ -171,7 +163,7 @@ Successful lookups resolve with the same JSON structure IPFly's API returns, unc
   "city": "Mountain View",
   "latitude": "37.4056",
   "longitude": "-122.0775",
-  "time_zone": { "name": "America/New_York", "...": "..." },
+  "time_zone": { "name": "America/Los_Angeles", "...": "..." },
   "asn": { "asn": "AS15169", "name": "Google LLC", "...": "..." },
   "security": { "is_vpn": false, "is_tor": false, "...": "..." }
 }
@@ -197,7 +189,7 @@ All failures reject with an `IPFlyError` (a standard `Error` subclass) carrying 
 | `INVALID_IP` | The IP string failed local validation before any request was sent. |
 | `TIMEOUT` | The request exceeded `timeout` or was aborted. |
 | `NETWORK_ERROR` | The request failed before a response was received (offline, DNS, CORS, etc). |
-| `HTTP_ERROR` / server-provided code | The API responded with a non-2xx status. Check `status` (401 = bad token, 403 = plan/permission issue, 404 = private/bogon IP, 429/5xx = retry-worthy). |
+| `HTTP_ERROR` / server-provided code | The API responded with a non-2xx status. Check `status` (403 indicates an access problem, 429 indicates a usage limit). |
 | `BAD_RESPONSE` | The server responded but the body wasn't valid JSON. |
 
 ```js
@@ -206,10 +198,10 @@ try {
 } catch (err) {
   if (err.code === 'TIMEOUT') {
     // retry later, show a "slow connection" message, etc.
-  } else if (err.status === 401) {
-    // token is invalid — surface a config error, don't retry
+  } else if (err.status === 403) {
+    // check token and access restrictions — surface a config error, don't retry
   }
-  console.error(err.message);
+  console.error(err.code);
 }
 ```
 
@@ -220,58 +212,31 @@ try {
 - **Caching** avoids re-querying the same IP within the TTL window — handy for pages that look up the same visitor repeatedly, or dashboards re-rendering a list of known IPs.
 - **De-duplication**: if your UI fires `lookup('1.2.3.4')` from three components in the same tick, only one network request goes out; all three get the same result.
 - **Rate limiting** is a courtesy limiter on the *client* side — it smooths bursts (e.g. rendering a table of 200 rows) so you don't blow through your plan's requests/second in a single frame. It does not talk to IPFly's servers to discover your actual plan limits.
-- **Retries** only apply to transient failures (network errors, timeouts, `5xx`). A `401`/`403`/`404` fails fast since retrying won't fix a bad token or a private IP.
+- **Retries** only apply to transient failures (network errors, timeouts, `5xx`). A 4xx response fails fast since retrying won't fix a bad token or a private IP.
 
 ---
 
-## Example: rendering a "Welcome from {city}" banner
+## Express example
 
-```html
-<script src="/vendor/ipfly-sdk.js"></script>
-<script>
-  const ipfly = IPFly.createClient({
-    token: 'YOUR_TOKEN',
-    cache: { storage: 'sessionStorage', ttl: 30 * 60 * 1000 }
-  });
-
-  ipfly.lookupSelf()
-    .then((data) => {
-      document.getElementById('banner').textContent =
-        `Welcome from ${data.city || data.country_name}!`;
-    })
-    .catch(() => {
-      document.getElementById('banner').textContent = 'Welcome!';
-    });
-</script>
-```
-
-## Example: proxying instead of exposing your token
+Create the client once on your server. Configure trusted proxies for your deployment and protect the route with your application's rate limits.
 
 ```js
-// Browser: point at your own backend, no token here at all
-const ipfly = IPFly.createClient({
-  token: 'unused-placeholder', // your backend holds the real token
-  baseURL: '/api/geo'          // your server-side route
+const { createClient } = require('ipfly');
+const client = createClient({ token: process.env.IPFLY_TOKEN });
+
+app.get('/api/country', async (req, res) => {
+  if (!req.ip) return res.sendStatus(400);
+  try {
+    const data = await client.lookup(req.ip);
+    res.json({ country: data.country_code2 ?? null });
+  } catch {
+    res.status(502).json({ country: null });
+  }
 });
 ```
 
-```js
-// Your backend (e.g. Express), holding the real token server-side
-app.get('/api/geo', async (req, res) => {
-  const ip = req.query.ip || req.ip;
-  const upstream = await fetch(
-    `https://ipfly.world/api?token=${process.env.IPFLY_TOKEN}&ip=${ip}&include=security`
-  );
-  res.status(upstream.status).json(await upstream.json());
-});
-```
-
----
-
-## Browser support
-
-Any environment with `Promise`, `Map`, and `fetch` (or a supplied `fetch` polyfill/implementation) works — all evergreen browsers, and Node 18+ for server-side use. `AbortController` is used opportunistically for timeouts/cancellation and is optional (its absence just disables timeout support, it won't throw).
+For a browser banner, fetch `/api/country` and set `textContent` using the result. The token stays on the server. A browser SDK bundle can still expose its configuration through network requests.
 
 ## License
 
-MIT — use it, fork it, ship it.
+[MIT](LICENSE)
